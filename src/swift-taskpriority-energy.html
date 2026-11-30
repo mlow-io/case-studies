@@ -1,0 +1,54 @@
+<article>
+<h1>Fastest isn't cheapest: Swift TaskPriority on Apple Silicon</h1>
+<p class="dek">How Swift Concurrency's priorities and task-group width turn into P-core and E-core scheduling and CPU energy, measured with the kernel's own accounting.</p>
+<p class="meta">Swift 6.4 · macOS 27 · Apple M4 · October 2026 · PriorityBench</p>
+
+<div class="tldr"><p><strong>Result:</strong> the fastest configuration (<code>.medium</code>, 8 tasks) uses 2.8× more energy per job and about 37× more average power than the cheapest (<code>.background</code>, 1 task). Only <code>.background</code> moves work off the performance cores. <code>.utility</code> behaves almost exactly like <code>.medium</code>. Past 8 child tasks, more parallelism only adds watts.</p></div>
+
+<h2>The question</h2>
+<p>Swift gives you two dials for CPU-bound work: how wide to split a job (<code>withTaskGroup</code> child tasks) and what <code>TaskPriority</code> to run it at. The usual advice is that lower priorities are "more efficient". I wanted numbers. How much latency does each priority cost, where does the work actually run, and how many joules does a job take?</p>
+
+<h2>First, the priorities had to actually apply</h2>
+<p>The first version of the harness measured nothing useful: every configuration ran at the same priority. Probe programs found three ways Swift silently overrides the priority you ask for:</p>
+<ol>
+<li><strong>Awaiting a lower-priority task escalates it.</strong> The benchmark's main task runs at <code>.medium</code>, so <code>await task.value</code> on a background task promoted it (and its children) to medium.</li>
+<li><strong><code>group.addTask(priority:)</code> had no effect</strong> in every configuration probed. Children inherit the group task's priority.</li>
+<li><strong><code>Task(priority:)</code> can't go below its creator's priority.</strong> Only <code>Task.detached(priority:)</code> runs at the requested level, and only if nothing higher-priority waits on it.</li>
+</ol>
+<p>The fix: each measured region runs in one <code>Task.detached(priority:)</code> that resumes a continuation, so the main task never awaits it and nothing can escalate it. Every trial records <code>Task.currentPriority</code>, and the kernel's per-QoS CPU-time counters confirm it independently: all 1,160 regions per run ran at exactly the requested priority.</p>
+<p class="meta">Practical takeaway: a <code>withTaskGroup</code> started from main-actor code can't run below <code>.medium</code>, whatever you pass to <code>addTask</code>.</p>
+
+<h2>Method</h2>
+<ul>
+<li>One deterministic, allocation-free integer workload (about 983 M instructions per job). The job is split into 1–10 independent child tasks, so total work is identical in every cell. Instructions per job varied by under 1% across all 24 configurations.</li>
+<li>Four priorities × six widths. 20 trials per cell, interleaved in a seeded shuffled order so thermal drift can't line up with one configuration. 100 ms cool-down gaps, thermal state logged.</li>
+<li>Energy, cycles and P-core/E-core CPU time come from <code>proc_pid_rusage(RUSAGE_INFO_V6)</code> snapshots around each region. A sweep of region lengths picked 1 s as the shortest length where energy per job stabilized. Any trial with a negative derived value would have been thrown out. None were.</li>
+<li>Two full runs on <!--text:machine-->. Run A started cool and is the primary run. Run B started warm and serves as the replication.</li>
+</ul>
+
+<h2>Latency: width helps until 8 tasks</h2>
+<!--chart:latency-->
+<p>Latency drops almost linearly up to 4 tasks and bottoms out at 8 (4.6× faster than 1 task at <code>.medium</code>). Ten tasks are no faster. <code>.background</code> is 3–13× slower at every width.</p>
+
+<h2>Where the work runs</h2>
+<!--chart:pshare-->
+<p>The common picture of a graduated ladder from performance to efficiency cores doesn't hold here. There are two classes. <code>.background</code> is pinned to the efficiency cores, at 0% P-core time in every one of its regions across both runs. <code>.utility</code>, <code>.medium</code> and <code>.userInitiated</code> all run on the P-cores whenever they fit, and spill onto E-cores only once there are more threads than P-cores. The kernel also charges <code>.medium</code> and <code>.userInitiated</code> to the same QoS bucket, which matches their identical behavior.</p>
+
+<h2>Speed against energy</h2>
+<!--chart:pareto-->
+<!--chart:energy-split-->
+<p>Fastest, cheapest per job and lowest power are three different configurations. <code>.background</code> is the cheapest at every width: 41–46 mJ per job. That's because the efficiency cores retire the same instructions at a fraction of the voltage, even though they need more cycles. Among the P-capable priorities, going wider <em>lowers</em> energy per job up to 8 tasks: four P-cores at a lower clock beat one P-core at full boost. Beyond 8, throughput stops rising while power keeps climbing.</p>
+
+<h2>Caveats</h2>
+<ul>
+<li>The energy figures are CPU only, on a single machine. Energy per job drifted up to ±10% with region length, so cross-configuration comparisons are solid but absolute joules carry that uncertainty.</li>
+<li>Run B, started warm, ran 5–28% slower on P-class cells, with more E-core spillover. Every structural conclusion reproduced: the E-core pinning, the 8-task knee and the ordering of configurations.</li>
+<li>The workload is register-bound integer work. Memory-bound jobs would shift the efficiency-core advantage.</li>
+</ul>
+
+<h2>Tooling that came out of it</h2>
+<p>Reading per-process P-core and E-core energy from the kernel turned out to be useful beyond the benchmark. It grew into <strong>Mac Energy Monitor</strong>, a Swift library, CLI and SwiftUI app that records per-process CPU energy alongside labelled electrical readings, covered by 193 unit tests.</p>
+
+<h2>Data</h2>
+<p>Per-trial and summary CSVs for both runs are in <a href="https://github.com/mlow-io/case-studies/tree/main/data/swift-taskpriority-energy"><code>data/swift-taskpriority-energy/</code></a>, along with the machine description and run manifest. The harness source hasn't been published yet.</p>
+</article>

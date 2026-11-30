@@ -1,0 +1,41 @@
+<article>
+<h1>Moving embeddings out of the hot table</h1>
+<p class="dek">A photo organizer kept a 3 KB embedding in every <code>images</code> row, so queries that only needed dates or hashes still dragged every vector off disk.</p>
+<p class="meta">Python · SQLite · September 2026 change, reproduced November 2026 · <a href="https://github.com/mlow-io/python-photo-organizer">python-photo-organizer</a></p>
+
+<div class="tldr"><p><strong>Result:</strong> moving vectors into a 1:1 side table shrank the <code>images</code> b-tree 4×. Scan-based metadata queries got 2–3× faster. Loading every vector got about 10% slower, and the database file got bigger, not smaller.</p></div>
+
+<h2>The problem</h2>
+<p>Each photo gets a 768-dimension SigLIP2 embedding: 768 × float32 = 3,072 bytes. The original schema stored it as a <code>BLOB</code> column on <code>images</code>, next to the file path, date, perceptual hashes and category.</p>
+<p>SQLite stores a table as a b-tree of 4 KB pages. A row of about 3.4 KB fits on a leaf page without spilling to overflow pages, which means <strong>about one row per page</strong>. Any query that scans <code>images</code> reads every page, and so reads every embedding, even when it never selects the column. That includes sidebar counts per category, the perceptual-duplicate pass and library listings.</p>
+
+<h2>The change</h2>
+<p>The change came in two commits in the original prototype's history:</p>
+<ul>
+<li><strong>Sep 25, 2026 (<code>af70981</code>).</strong> Added <code>image_vectors(image_id, model_name, dimension, vector, is_primary)</code>, keyed <code>UNIQUE(image_id, model_name)</code> with <code>ON DELETE CASCADE</code>. On startup, <code>init_db</code> copies the 37,813 existing vectors over with one <code>INSERT … SELECT</code>. Clustering, search and reclassification now read vectors from the side table, with a fallback to the old column so the app keeps working mid-migration. The same commit added indexed <code>assigned_category</code> columns.</li>
+<li><strong>Sep 26, 2026 (<code>a375468</code>).</strong> Added <code>db vacuum-vectors</code>, which clears the legacy column and runs <code>VACUUM</code>, as a step you run on purpose. On the real library it reclaimed 226 MB. The public version also refuses to clear the column if any image would lose its vector, and a test checks every vector survives byte for byte.</li>
+</ul>
+
+<h2>Measurement</h2>
+<p>No timings were recorded in September. These numbers are a reproduction. <a href="https://github.com/mlow-io/python-photo-organizer/blob/main/bench/vector_split.py"><code>bench/vector_split.py</code></a> builds two databases with the same 37,813 synthetic rows, using the app's real columns and indexes. The only difference is where the vector lives. The run was on <!--text:machine-->.</p>
+<!--chart:speedup-->
+<!--stats:storage-->
+<p>The queries the interface waits on, which all scan <code>images</code>, got 2–3× faster. The indexed grid page was already sub-millisecond and stayed that way. The full metadata listing is noisy (1.7–3.3× across runs) because building the Python result rows takes much of its time.</p>
+
+<h2>What it cost</h2>
+<ul>
+<li><strong>Loading every vector got slower.</strong> It now joins back to <code>images</code> to filter on <code>status</code>, about 10% slower for whole-library clustering. That's a background job, while the faster queries are the ones a person waits on.</li>
+<li><strong>The file got bigger.</strong> Vectors still take about one page each, now in their own table, and the side table brings its own indexes. The 226 MB from the second commit came from deleting the <em>duplicate</em> copy, not from beating the original layout. Next steps would be float16 vectors or packing several per row.</li>
+<li><strong>Writes didn't measurably change.</strong> Index maintenance dominates category updates either way.</li>
+</ul>
+
+<h2>Postscript: the fix didn't survive the port</h2>
+<p>The app was later ported to a native Swift engine. The port creates <code>image_vectors</code>, but it also keeps <code>images.embedding</code> and writes every vector to <em>both</em> tables. That brings the one-row-per-page layout back. The schema survived the port, but the reason for it didn't, so the next fix is a one-line change to the Swift upsert.</p>
+
+<h2>Reproduce</h2>
+<pre><code>git clone https://github.com/mlow-io/python-photo-organizer
+cd python-photo-organizer && pip install numpy
+python3 bench/vector_split.py   # about 1 minute
+</code></pre>
+<p>The raw results for both runs are in <a href="https://github.com/mlow-io/case-studies/tree/main/data/sqlite-vector-split"><code>data/sqlite-vector-split/</code></a>.</p>
+</article>

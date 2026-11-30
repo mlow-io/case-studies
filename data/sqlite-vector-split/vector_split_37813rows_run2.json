@@ -1,0 +1,244 @@
+{
+  "rows": 37813,
+  "reps": 9,
+  "seed": 7,
+  "run_at": "2026-11-30T08:25:54+00:00",
+  "machine": {
+    "platform": "macOS-27.0.1-arm64-arm-64bit-Mach-O",
+    "processor": "arm",
+    "python": "3.13.2",
+    "sqlite": "3.45.3"
+  },
+  "layouts": {
+    "inline": {
+      "file_mb": 155.0,
+      "page_size": 4096,
+      "btree_pages": {
+        "idx_exact_hash": 376,
+        "idx_images_assigned_cat": 143,
+        "idx_images_cat_date": 387,
+        "idx_phash": 226,
+        "idx_status": 132,
+        "images": 37904,
+        "sqlite_autoindex_images_1": 516,
+        "sqlite_schema": 1,
+        "sqlite_sequence": 1
+      },
+      "queries_ms": {
+        "grid_page": {
+          "median": 0.26,
+          "min": 0.25,
+          "max": 0.29,
+          "samples": [
+            0.29,
+            0.27,
+            0.26,
+            0.26,
+            0.26,
+            0.26,
+            0.25,
+            0.26,
+            0.26
+          ]
+        },
+        "category_counts": {
+          "median": 27.1,
+          "min": 26.91,
+          "max": 27.54,
+          "samples": [
+            27.54,
+            27.09,
+            27.03,
+            26.98,
+            27.1,
+            27.1,
+            27.42,
+            27.18,
+            26.91
+          ]
+        },
+        "duplicate_groups": {
+          "median": 31.13,
+          "min": 30.79,
+          "max": 34.75,
+          "samples": [
+            30.85,
+            31.13,
+            31.37,
+            34.75,
+            31.07,
+            32.84,
+            34.43,
+            30.79,
+            31.06
+          ]
+        },
+        "metadata_scan": {
+          "median": 39.54,
+          "min": 38.7,
+          "max": 40.71,
+          "samples": [
+            39.45,
+            39.04,
+            38.7,
+            39.21,
+            40.71,
+            39.95,
+            39.9,
+            39.54,
+            40.2
+          ]
+        },
+        "load_all_vectors": {
+          "median": 48.94,
+          "min": 47.08,
+          "max": 61.08,
+          "samples": [
+            61.08,
+            54.55,
+            49.54,
+            48.71,
+            51.22,
+            47.73,
+            48.94,
+            47.08,
+            48.7
+          ]
+        },
+        "reclassify_25pct": {
+          "median": 90.63,
+          "min": 90.01,
+          "max": 95.43,
+          "samples": [
+            90.63,
+            90.91,
+            92.87,
+            90.57,
+            90.15,
+            95.43,
+            90.51,
+            90.01,
+            91.96
+          ]
+        }
+      }
+    },
+    "split": {
+      "file_mb": 195.4,
+      "page_size": 4096,
+      "btree_pages": {
+        "idx_exact_hash": 376,
+        "idx_images_assigned_cat": 143,
+        "idx_images_cat_date": 387,
+        "idx_phash": 226,
+        "idx_status": 132,
+        "idx_vectors_image_id": 96,
+        "idx_vectors_lookup": 374,
+        "image_vectors": 37904,
+        "images": 9478,
+        "sqlite_autoindex_image_vectors_1": 395,
+        "sqlite_autoindex_images_1": 516,
+        "sqlite_schema": 1,
+        "sqlite_sequence": 1
+      },
+      "queries_ms": {
+        "grid_page": {
+          "median": 0.23,
+          "min": 0.21,
+          "max": 0.26,
+          "samples": [
+            0.26,
+            0.25,
+            0.23,
+            0.23,
+            0.24,
+            0.23,
+            0.23,
+            0.24,
+            0.21
+          ]
+        },
+        "category_counts": {
+          "median": 11.82,
+          "min": 11.7,
+          "max": 11.89,
+          "samples": [
+            11.77,
+            11.77,
+            11.89,
+            11.82,
+            11.83,
+            11.86,
+            11.74,
+            11.84,
+            11.7
+          ]
+        },
+        "duplicate_groups": {
+          "median": 15.73,
+          "min": 15.58,
+          "max": 15.98,
+          "samples": [
+            15.85,
+            15.65,
+            15.76,
+            15.76,
+            15.63,
+            15.65,
+            15.73,
+            15.98,
+            15.58
+          ]
+        },
+        "metadata_scan": {
+          "median": 23.05,
+          "min": 22.96,
+          "max": 23.61,
+          "samples": [
+            23.61,
+            23.4,
+            23.18,
+            23.05,
+            23.02,
+            23.02,
+            22.96,
+            23.03,
+            23.32
+          ]
+        },
+        "load_all_vectors": {
+          "median": 51.77,
+          "min": 49.39,
+          "max": 53.18,
+          "samples": [
+            52.59,
+            53.18,
+            51.9,
+            49.56,
+            52.03,
+            49.47,
+            51.37,
+            49.39,
+            51.77
+          ]
+        },
+        "reclassify_25pct": {
+          "median": 86.5,
+          "min": 85.35,
+          "max": 90.75,
+          "samples": [
+            89.01,
+            86.32,
+            86.33,
+            89.09,
+            86.5,
+            88.41,
+            90.75,
+            85.58,
+            85.35
+          ]
+        }
+      }
+    }
+  }
+}

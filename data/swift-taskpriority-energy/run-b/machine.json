@@ -1,0 +1,10 @@
+{
+  "brand": "Apple M4",
+  "p_cores": 4,
+  "e_cores": 6,
+  "logical_cpu": 10,
+  "concurrency_pool_width": 10,
+  "physical_memory_bytes": 17179869184,
+  "os_version": "Version 27.0.1 (Build 26A434)",
+  "timebase": { "numer": 125, "denom": 3 }
+}

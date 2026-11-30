@@ -1,0 +1,28 @@
+{
+  "started_at": "2026-10-07 12:34:30 +0000",
+  "finished_at": "2026-10-07 12:48:25 +0000",
+  "options": {
+    "command": "full",
+    "job_target_ms": 100.0,
+    "trials": 20,
+    "durations_ms": [50, 100, 250, 500, 1000],
+    "gap_ms": 100,
+    "seed": 813069246566,
+    "quick": false,
+    "tasks": [1, 2, 4, 6, 8, 10],
+    "priorities": ["background", "utility", "medium", "userInitiated"]
+  },
+  "calibration": {
+    "total_iterations": 54426608,
+    "ns_per_iteration_p": 2.8206,
+    "base_seed": 5787769075887590979
+  },
+  "chosen_accounting_duration_ms": 1000,
+  "energy_counters_supported": true,
+  "trials": {
+    "latency": { "total": 480, "valid": 480 },
+    "accounting": { "total": 480, "valid": 480 },
+    "sweep": { "total": 200, "valid": 200 }
+  },
+  "thermal_states_seen": { "fair": 989, "nominal": 171 }
+}

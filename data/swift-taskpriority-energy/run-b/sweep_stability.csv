@@ -1,0 +1,11 @@
+ref,nominal_ms,n_valid,actual_wall_ms_med,j_per_job_mj,j_relerr_vs_anchor,j_mad_ratio,cycles_per_job,cycles_relerr,instr_per_job,instr_relerr,p_share,p_share_absdiff,stable
+userInitiated·4t,50,20,7e+01,201,0.0645,0.0979,4.11e+08,0.023,9.81e+08,0.000301,0.781,0.111,false
+background·4t,50,20,7e+01,51.1,0.0222,0.0908,5.06e+08,0.000635,9.85e+08,0.000661,0,0,true
+userInitiated·4t,100,20,1e+02,222,0.0329,0.059,4.11e+08,0.022,9.8e+08,0.00013,0.815,0.0776,false
+background·4t,100,20,7e+01,51.3,0.0185,0.0936,5.06e+08,0.000308,9.86e+08,0.000436,0,0,true
+userInitiated·4t,250,20,3e+02,223,0.038,0.0727,4.08e+08,0.015,9.8e+08,2.11e-05,0.789,0.103,false
+background·4t,250,20,2e+02,51.8,0.00729,0.0971,5.06e+08,0.000508,9.86e+08,0.000169,0,0,true
+userInitiated·4t,500,20,5e+02,223,0.0343,0.0637,4.03e+08,0.00178,9.8e+08,1.41e-05,0.878,0.0146,false
+background·4t,500,20,3e+02,54,0.0349,0.0296,5.06e+08,0.000425,9.86e+08,0.000314,0,0,true
+userInitiated·4t,1000,20,1e+03,215,0,0.0657,4.02e+08,0,9.8e+08,0,0.893,0,true
+background·4t,1000,20,7e+02,52.2,0,0.0557,5.06e+08,0,9.86e+08,0,0,0,true

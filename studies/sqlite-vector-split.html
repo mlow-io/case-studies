@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Moving embeddings out of the hot table</title>
+<meta name="description" content="Engineering case studies: what changed, what it cost, how to reproduce it.">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="site">
+  <a class="home" href="../index.html">case-studies</a>
+  <span class="tag">what changed, what it cost, how to reproduce it</span>
+</header>
+<main>
+<article>
+<h1>Moving embeddings out of the hot table</h1>
+<p class="dek">A photo organizer kept a 3 KB embedding in every <code>images</code> row, so queries that only needed dates or hashes still dragged every vector off disk.</p>
+<p class="meta">Python · SQLite · September 2026 change, reproduced November 2026 · <a href="https://github.com/mlow-io/python-photo-organizer">python-photo-organizer</a></p>
+
+<div class="tldr"><p><strong>Result:</strong> moving vectors into a 1:1 side table shrank the <code>images</code> b-tree 4×. Scan-based metadata queries got 2–3× faster. Loading every vector got about 10% slower, and the database file got bigger, not smaller.</p></div>
+
+<h2>The problem</h2>
+<p>Each photo gets a 768-dimension SigLIP2 embedding: 768 × float32 = 3,072 bytes. The original schema stored it as a <code>BLOB</code> column on <code>images</code>, next to the file path, date, perceptual hashes and category.</p>
+<p>SQLite stores a table as a b-tree of 4 KB pages. A row of about 3.4 KB fits on a leaf page without spilling to overflow pages, which means <strong>about one row per page</strong>. Any query that scans <code>images</code> reads every page, and so reads every embedding, even when it never selects the column. That includes sidebar counts per category, the perceptual-duplicate pass and library listings.</p>
+
+<h2>The change</h2>
+<p>The change came in two commits in the original prototype's history:</p>
+<ul>
+<li><strong>Sep 25, 2026 (<code>af70981</code>).</strong> Added <code>image_vectors(image_id, model_name, dimension, vector, is_primary)</code>, keyed <code>UNIQUE(image_id, model_name)</code> with <code>ON DELETE CASCADE</code>. On startup, <code>init_db</code> copies the 37,813 existing vectors over with one <code>INSERT … SELECT</code>. Clustering, search and reclassification now read vectors from the side table, with a fallback to the old column so the app keeps working mid-migration. The same commit added indexed <code>assigned_category</code> columns.</li>
+<li><strong>Sep 26, 2026 (<code>a375468</code>).</strong> Added <code>db vacuum-vectors</code>, which clears the legacy column and runs <code>VACUUM</code>, as a step you run on purpose. On the real library it reclaimed 226 MB. The public version also refuses to clear the column if any image would lose its vector, and a test checks every vector survives byte for byte.</li>
+</ul>
+
+<h2>Measurement</h2>
+<p>No timings were recorded in September. These numbers are a reproduction. <a href="https://github.com/mlow-io/python-photo-organizer/blob/main/bench/vector_split.py"><code>bench/vector_split.py</code></a> builds two databases with the same 37,813 synthetic rows, using the app's real columns and indexes. The only difference is where the vector lives. The run was on macOS-27.0.1-arm64-arm-64bit-Mach-O, Python 3.13.2, SQLite 3.45.3.</p>
+<figure class="viz"><ul class="legend"><li><span class="sw dot" style="--c:var(--s1)"></span>Run 1 median</li><li><span class="sw ring" style="--c:var(--s1)"></span>Run 2 median</li></ul><div class="scroll"><svg class="chart" viewBox="0 0 720 344" role="img" aria-label="Speedup per query, two benchmark runs"><title>Speedup per query, two benchmark runs</title><line class="axis" x1="230" x2="680" y1="296" y2="296"/>
+<text class="tick" x="230.0" y="314" text-anchor="middle">0.5×</text>
+<text class="tick" x="305.0" y="314" text-anchor="middle">1×</text>
+<text class="tick" x="380.0" y="314" text-anchor="middle">1.5×</text>
+<text class="tick" x="455.0" y="314" text-anchor="middle">2×</text>
+<text class="tick" x="530.0" y="314" text-anchor="middle">2.5×</text>
+<text class="tick" x="605.0" y="314" text-anchor="middle">3×</text>
+<text class="tick" x="680.0" y="314" text-anchor="middle">3.5×</text>
+<text class="label" x="455.0" y="334" text-anchor="middle">Speedup (inline time ÷ side-table time; right of 1× is faster)</text><line class="ref" x1="305.0" x2="305.0" y1="24" y2="296"/>
+<text class="tick" x="311.0" y="20">no change</text>
+<text class="rowlabel" x="216" y="46" text-anchor="end">Category counts (full scan)</text>
+<line class="range" x1="498.9" x2="500.5" y1="42" y2="42" style="--c:var(--s1)"/>
+<g class="pt" style="--c:var(--s1)"><circle class="hit" cx="498.9" cy="42" r="12"/><circle class="mark ring" cx="498.9" cy="42" r="7"/><title>Category counts (full scan), run 2: 27.1 ms → 11.8 ms (2.29×)</title></g>
+<g class="pt" style="--c:var(--s1)"><circle class="hit" cx="500.5" cy="42" r="12"/><circle class="mark" cx="500.5" cy="42" r="4"/><title>Category counts (full scan), run 1: 29.6 ms → 12.8 ms (2.30×)</title></g>
+<text class="rowlabel" x="216" y="90" text-anchor="end">Duplicate grouping on phash</text>
+<line class="range" x1="451.9" x2="468.7" y1="86" y2="86" style="--c:var(--s1)"/>
+<g class="pt" style="--c:var(--s1)"><circle class="hit" cx="451.9" cy="86" r="12"/><circle class="mark ring" cx="451.9" cy="86" r="7"/><title>Duplicate grouping on phash, run 2: 31.1 ms → 15.7 ms (1.98×)</title></g>
+<g class="pt" style="--c:var(--s1)"><circle class="hit" cx="468.7" cy="86" r="12"/><circle class="mark" cx="468.7" cy="86" r="4"/><title>Duplicate grouping on phash, run 1: 35.9 ms → 17.2 ms (2.09×)</title></g>
+<text class="rowlabel" x="216" y="134" text-anchor="end">Metadata listing, all rows</text>
+<line class="range" x1="412.3" x2="651.9" y1="130" y2="130" style="--c:var(--s1)"/>
+<g class="pt" style="--c:var(--s1)"><circle class="hit" cx="412.3" cy="130" r="12"/><circle class="mark ring" cx="412.3" cy="130" r="7"/><title>Metadata listing, all rows, run 2: 39.5 ms → 23.1 ms (1.72×)</title></g>
+<g class="pt" style="--c:var(--s1)"><circle class="hit" cx="651.9" cy="130" r="12"/><circle class="mark" cx="651.9" cy="130" r="4"/><title>Metadata listing, all rows, run 1: 88.2 ms → 26.6 ms (3.31×)</title></g>
+<text class="rowlabel" x="216" y="178" text-anchor="end">Category grid page (indexed)</text>
+<line class="range" x1="324.6" x2="395.0" y1="174" y2="174" style="--c:var(--s1)"/>
+<g class="pt" style="--c:var(--s1)"><circle class="hit" cx="324.6" cy="174" r="12"/><circle class="mark ring" cx="324.6" cy="174" r="7"/><title>Category grid page (indexed), run 2: 0.3 ms → 0.2 ms (1.13×)</title></g>
+<g class="pt" style="--c:var(--s1)"><circle class="hit" cx="395.0" cy="174" r="12"/><circle class="mark" cx="395.0" cy="174" r="4"/><title>Category grid page (indexed), run 1: 0.4 ms → 0.2 ms (1.60×)</title></g>
+<text class="rowlabel" x="216" y="222" text-anchor="end">Reclassify 25% of rows</text>
+<line class="range" x1="269.0" x2="312.2" y1="218" y2="218" style="--c:var(--s1)"/>
+<g class="pt" style="--c:var(--s1)"><circle class="hit" cx="312.2" cy="218" r="12"/><circle class="mark ring" cx="312.2" cy="218" r="7"/><title>Reclassify 25% of rows, run 2: 90.6 ms → 86.5 ms (1.05×)</title></g>
+<g class="pt" style="--c:var(--s1)"><circle class="hit" cx="269.0" cy="218" r="12"/><circle class="mark" cx="269.0" cy="218" r="4"/><title>Reclassify 25% of rows, run 1: 101.8 ms → 134.0 ms (0.76×)</title></g>
+<text class="rowlabel" x="216" y="266" text-anchor="end">Load every vector</text>
+<line class="range" x1="287.9" x2="296.8" y1="262" y2="262" style="--c:var(--s1)"/>
+<g class="pt" style="--c:var(--s1)"><circle class="hit" cx="296.8" cy="262" r="12"/><circle class="mark ring" cx="296.8" cy="262" r="7"/><title>Load every vector, run 2: 48.9 ms → 51.8 ms (0.95×)</title></g>
+<g class="pt" style="--c:var(--s1)"><circle class="hit" cx="287.9" cy="262" r="12"/><circle class="mark" cx="287.9" cy="262" r="4"/><title>Load every vector, run 1: 63.1 ms → 71.2 ms (0.89×)</title></g></svg></div><figcaption>Median of 9 timed runs per query, per layout. 37,813 synthetic rows, fresh connection per run, default 2 MB page cache. Hover a dot for the raw times.</figcaption><details><summary>Show the numbers</summary><div class="scroll"><table><thead><tr><th>Query</th><th class=num>Inline ms (run 1 / 2)</th><th class=num>Side table ms (run 1 / 2)</th><th class=num>Speedup (run 1 / 2)</th></tr></thead><tbody><tr><td>Category counts (full scan)</td><td class=num>29.6 / 27.1</td><td class=num>12.8 / 11.8</td><td class=num>2.30× / 2.29×</td></tr><tr><td>Duplicate grouping on phash</td><td class=num>35.9 / 31.1</td><td class=num>17.2 / 15.7</td><td class=num>2.09× / 1.98×</td></tr><tr><td>Metadata listing, all rows</td><td class=num>88.2 / 39.5</td><td class=num>26.6 / 23.1</td><td class=num>3.31× / 1.72×</td></tr><tr><td>Category grid page (indexed)</td><td class=num>0.4 / 0.3</td><td class=num>0.2 / 0.2</td><td class=num>1.60× / 1.13×</td></tr><tr><td>Reclassify 25% of rows</td><td class=num>101.8 / 90.6</td><td class=num>134.0 / 86.5</td><td class=num>0.76× / 1.05×</td></tr><tr><td>Load every vector</td><td class=num>63.1 / 48.9</td><td class=num>71.2 / 51.8</td><td class=num>0.89× / 0.95×</td></tr></tbody></table></div></details></figure>
+<div class="stats"><div class="stat"><span class="k">images b-tree pages</span><span class="v">37,904 → 9,478</span><span class="n">4.0× fewer pages to scan</span></div><div class="stat"><span class="k">Database file</span><span class="v">155 → 195 MB</span><span class="n">bigger, not smaller (see costs)</span></div><div class="stat"><span class="k">Vectors migrated</span><span class="v">37,813</span><span class="n">in place, on startup</span></div></div>
+<p>The queries the interface waits on, which all scan <code>images</code>, got 2–3× faster. The indexed grid page was already sub-millisecond and stayed that way. The full metadata listing is noisy (1.7–3.3× across runs) because building the Python result rows takes much of its time.</p>
+
+<h2>What it cost</h2>
+<ul>
+<li><strong>Loading every vector got slower.</strong> It now joins back to <code>images</code> to filter on <code>status</code>, about 10% slower for whole-library clustering. That's a background job, while the faster queries are the ones a person waits on.</li>
+<li><strong>The file got bigger.</strong> Vectors still take about one page each, now in their own table, and the side table brings its own indexes. The 226 MB from the second commit came from deleting the <em>duplicate</em> copy, not from beating the original layout. Next steps would be float16 vectors or packing several per row.</li>
+<li><strong>Writes didn't measurably change.</strong> Index maintenance dominates category updates either way.</li>
+</ul>
+
+<h2>Postscript: the fix didn't survive the port</h2>
+<p>The app was later ported to a native Swift engine. The port creates <code>image_vectors</code>, but it also keeps <code>images.embedding</code> and writes every vector to <em>both</em> tables. That brings the one-row-per-page layout back. The schema survived the port, but the reason for it didn't, so the next fix is a one-line change to the Swift upsert.</p>
+
+<h2>Reproduce</h2>
+<pre><code>git clone https://github.com/mlow-io/python-photo-organizer
+cd python-photo-organizer && pip install numpy
+python3 bench/vector_split.py   # about 1 minute
+</code></pre>
+<p>The raw results for both runs are in <a href="https://github.com/mlow-io/case-studies/tree/main/data/sqlite-vector-split"><code>data/sqlite-vector-split/</code></a>.</p>
+</article>
+
+</main>
+<footer class="site">
+  <p>Every chart is generated from the raw results committed in <code>data/</code> by <code>build.py</code>.</p>
+</footer>
+</body>
+</html>
