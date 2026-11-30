@@ -29,6 +29,12 @@
     <span class="result">Fastest config uses 2.8× more energy per job · only .background leaves the P-cores</span><br>
     <span class="stack">Swift 6 · structured concurrency · kernel energy accounting · experiment design</span>
   </li>
+  <li class="card">
+    <a class="title" href="studies/resize-loop-order.html">Columns first: a resize loop that only hurt under load</a>
+    <p>A byte-exact Swift port of Pillow's resize walked the image column by column. A 2×2 benchmark separates loop order from arithmetic, and shows the cost only becomes large when four resizes share the cache.</p>
+    <span class="result">1.25× on one core · 1.7× with 4 workers · arithmetic only about 10%</span><br>
+    <span class="stack">Swift · cache behavior · experiment design · CPU counters</span>
+  </li>
 </ul>
 
 <h2>How these are written</h2>

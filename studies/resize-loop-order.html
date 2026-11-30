@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Columns first: a resize loop that only hurt under load</title>
+<meta name="description" content="Engineering case studies: what changed, what it cost, how to reproduce it.">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="site">
+  <a class="home" href="../index.html">case-studies</a>
+  <span class="tag">what changed, what it cost, how to reproduce it</span>
+</header>
+<main>
+<article>
+<h1>Columns first: a resize loop that only hurt under load</h1>
+<p class="dek">A byte-exact Swift port of Pillow's resize walked the image column by column. On one core that costs about 1.25×. With four resizes running at once, as in the real pipeline, it costs about 1.7×.</p>
+<p class="meta">Swift · Apple M4 · October 2026 fix, reproduced November 2026 · <a href="https://github.com/mlow-io/case-studies/tree/main/bench/resize-loop-order">benchmark source</a></p>
+
+<div class="tldr"><p><strong>Result:</strong> the fix bundled two changes, loop order and Int64 → Int32 arithmetic. A 2×2 benchmark separates them. Loop order is worth about 1.2× on one core but about 1.6× with four concurrent workers. The arithmetic change is about 1.1× either way. On one core the cost grows only gradually with image size, with no jump when the image outgrows the L2 cache, which is not what the original analysis predicted.</p></div>
+
+<h2>Background</h2>
+<p>A photo organizer written in Python was ported to native Swift. Its perceptual hashes and image embeddings had to match the Python version exactly, so the port reimplemented Pillow's fixed-point resize (22-bit coefficients, integer accumulation, two passes that each round to <code>UInt8</code>) and checked it against Pillow's own output byte for byte.</p>
+<p>The first version computed the horizontal pass one output <em>column</em> at a time, over a source image stored row by row:</p>
+<pre><code>for x in 0..&lt;outWidth {          // one output column
+    let c = plan[x]               // Coeffs { xmin, k: [Int64] }
+    for y in 0..&lt;height {         // walk DOWN the image
+        // ~36 taps from row y, then jump 12,096 bytes to row y+1
+    }
+}</code></pre>
+<p>The fix swapped the loops so each source row is read once, left to right. It also flattened the coefficients into one <code>Int32</code> buffer read through unsafe pointers. After the fix, the whole scan pipeline went from 7.6 to 11.8 images per second on a 400-image HEIC set (recorded October 5, 2026, in the project's private benchmark notes).</p>
+
+<h2>What the analysis predicted</h2>
+<p>The written analysis before the fix argued that the column sweep was a memory problem. Each step jumps a full source row (12 KB for a 4032-pixel-wide image), and a 36.6 MB image is bigger than the M4's 16 MB L2. So a cache line from row <em>y</em> would be evicted before the next column needed it. It estimated 2–4× more DRAM traffic than necessary. Two details were off: Apple Silicon uses 128-byte cache lines, not the 64 bytes the analysis assumed, and nothing in the analysis was measured.</p>
+
+<h2>The experiment</h2>
+<p>Since the fix changed two things at once, the benchmark tests all four combinations. Every version produces byte-identical output, which is checked before any timing.</p>
+<div class="scroll"><table>
+<thead><tr><th></th><th>Int64 array-of-arrays, bounds-checked</th><th>Int32 flat buffer, pointers</th></tr></thead>
+<tbody>
+<tr><td><strong>Columns first</strong></td><td>A: the original</td><td>B: loop order only</td></tr>
+<tr><td><strong>Rows first</strong></td><td>C: arithmetic only</td><td>D: the shipped fix</td></tr>
+</tbody></table></div>
+<ul>
+<li>Horizontal pass of Pillow's bilinear resize down to 224 px wide, the input size of the embedding model, on synthetic seeded RGB images from 1008×756 to 6048×4536.</li>
+<li>15 rounds per cell, with the four versions in a shuffled order each round. Each timed region repeats the pass until it covers at least about 40 ms of work.</li>
+<li>Every trial records its P-core share from the kernel's <code>RUSAGE_INFO_V6</code> counters. An early version of the benchmark slept between trials, and macOS moved the short bursts onto the efficiency cores. That mixed a core-type change into the smallest sizes, so the final harness keeps regions long and requests the user-interactive QoS class.</li>
+<li>Two full runs on Apple M4, macOS 27.0.1 (Build 26A434), on battery power, low-power mode off.</li>
+</ul>
+
+<h2>One thread: no cache cliff</h2>
+<figure class="viz"><ul class="legend"><li><span class="sw line" style="--c:var(--s1)"></span>original: columns-first + Int64</li><li><span class="sw line" style="--c:var(--s2)"></span>loop order only (columns-first)</li><li><span class="sw line" style="--c:var(--s3)"></span>arithmetic only (Int64)</li></ul><div class="scroll"><svg class="chart" viewBox="0 0 720 360" role="img" aria-label="Slowdown versus the shipped version by image size, one thread"><title>Slowdown versus the shipped version by image size, one thread</title><line class="grid" x1="64" x2="510" y1="308.0" y2="308.0"/>
+<text class="tick" x="56" y="312.0" text-anchor="end">1.0×</text>
+<line class="grid" x1="64" x2="510" y1="237.0" y2="237.0"/>
+<text class="tick" x="56" y="241.0" text-anchor="end">1.1×</text>
+<line class="grid" x1="64" x2="510" y1="166.0" y2="166.0"/>
+<text class="tick" x="56" y="170.0" text-anchor="end">1.2×</text>
+<line class="grid" x1="64" x2="510" y1="95.0" y2="95.0"/>
+<text class="tick" x="56" y="99.0" text-anchor="end">1.3×</text>
+<line class="grid" x1="64" x2="510" y1="24.0" y2="24.0"/>
+<text class="tick" x="56" y="28.0" text-anchor="end">1.4×</text>
+<line class="axis" x1="64" x2="510" y1="308" y2="308"/>
+<text class="tick" x="64.0" y="326" text-anchor="middle">0</text>
+<text class="tick" x="168.9" y="326" text-anchor="middle">20</text>
+<text class="tick" x="273.9" y="326" text-anchor="middle">40</text>
+<text class="tick" x="378.8" y="326" text-anchor="middle">60</text>
+<text class="tick" x="483.8" y="326" text-anchor="middle">80</text>
+<text class="label" x="287.0" y="350" text-anchor="middle">Source image size (MB of RGB pixels)</text>
+<text class="label" x="64" y="14" text-anchor="start">Time relative to the shipped version (1× = shipped)</text><line class="ref" x1="148.0" x2="148.0" y1="24" y2="308"/>
+<text class="annot" x="154.0" y="36">16 MB L2</text>
+<path class="series" d="M75.5,175.0 L109.6,113.5 L157.4,140.1 L247.1,104.9 L475.9,62.3" style="--c:var(--s1)"/>
+<g class="pt" style="--c:var(--s1)"><circle class="hit" cx="75.5" cy="175.0" r="12"/><circle class="mark" cx="75.5" cy="175.0" r="4"/><title>A: 1.19× the shipped time at 2.2 MB</title></g>
+<g class="pt" style="--c:var(--s1)"><circle class="hit" cx="109.6" cy="113.5" r="12"/><circle class="mark" cx="109.6" cy="113.5" r="4"/><title>A: 1.27× the shipped time at 8.7 MB</title></g>
+<g class="pt" style="--c:var(--s1)"><circle class="hit" cx="157.4" cy="140.1" r="12"/><circle class="mark" cx="157.4" cy="140.1" r="4"/><title>A: 1.24× the shipped time at 17.8 MB</title></g>
+<g class="pt" style="--c:var(--s1)"><circle class="hit" cx="247.1" cy="104.9" r="12"/><circle class="mark" cx="247.1" cy="104.9" r="4"/><title>A: 1.29× the shipped time at 34.9 MB</title></g>
+<g class="pt" style="--c:var(--s1)"><circle class="hit" cx="475.9" cy="62.3" r="12"/><circle class="mark" cx="475.9" cy="62.3" r="4"/><title>A: 1.35× the shipped time at 78.5 MB</title></g>
+<text class="direct" x="485.9" y="66.3">original: columns-first + Int64</text>
+<path class="series" d="M75.5,259.2 L109.6,172.8 L157.4,194.2 L247.1,165.0 L475.9,102.9" style="--c:var(--s2)"/>
+<g class="pt" style="--c:var(--s2)"><circle class="hit" cx="75.5" cy="259.2" r="12"/><circle class="mark" cx="75.5" cy="259.2" r="4"/><title>B: 1.07× the shipped time at 2.2 MB</title></g>
+<g class="pt" style="--c:var(--s2)"><circle class="hit" cx="109.6" cy="172.8" r="12"/><circle class="mark" cx="109.6" cy="172.8" r="4"/><title>B: 1.19× the shipped time at 8.7 MB</title></g>
+<g class="pt" style="--c:var(--s2)"><circle class="hit" cx="157.4" cy="194.2" r="12"/><circle class="mark" cx="157.4" cy="194.2" r="4"/><title>B: 1.16× the shipped time at 17.8 MB</title></g>
+<g class="pt" style="--c:var(--s2)"><circle class="hit" cx="247.1" cy="165.0" r="12"/><circle class="mark" cx="247.1" cy="165.0" r="4"/><title>B: 1.20× the shipped time at 34.9 MB</title></g>
+<g class="pt" style="--c:var(--s2)"><circle class="hit" cx="475.9" cy="102.9" r="12"/><circle class="mark" cx="475.9" cy="102.9" r="4"/><title>B: 1.29× the shipped time at 78.5 MB</title></g>
+<text class="direct" x="485.9" y="106.9">loop order only (columns-first)</text>
+<path class="series" d="M75.5,212.5 L109.6,224.6 L157.4,235.8 L247.1,234.7 L475.9,229.0" style="--c:var(--s3)"/>
+<g class="pt" style="--c:var(--s3)"><circle class="hit" cx="75.5" cy="212.5" r="12"/><circle class="mark" cx="75.5" cy="212.5" r="4"/><title>C: 1.13× the shipped time at 2.2 MB</title></g>
+<g class="pt" style="--c:var(--s3)"><circle class="hit" cx="109.6" cy="224.6" r="12"/><circle class="mark" cx="109.6" cy="224.6" r="4"/><title>C: 1.12× the shipped time at 8.7 MB</title></g>
+<g class="pt" style="--c:var(--s3)"><circle class="hit" cx="157.4" cy="235.8" r="12"/><circle class="mark" cx="157.4" cy="235.8" r="4"/><title>C: 1.10× the shipped time at 17.8 MB</title></g>
+<g class="pt" style="--c:var(--s3)"><circle class="hit" cx="247.1" cy="234.7" r="12"/><circle class="mark" cx="247.1" cy="234.7" r="4"/><title>C: 1.10× the shipped time at 34.9 MB</title></g>
+<g class="pt" style="--c:var(--s3)"><circle class="hit" cx="475.9" cy="229.0" r="12"/><circle class="mark" cx="475.9" cy="229.0" r="4"/><title>C: 1.11× the shipped time at 78.5 MB</title></g>
+<text class="direct" x="485.9" y="233.0">arithmetic only (Int64)</text></svg></div><figcaption>Horizontal resize pass to 224 px wide, one thread, median of 15 interleaved trials per cell (run 1). All four versions produce byte-identical output at every size.</figcaption><details><summary>Show the numbers</summary><div class="scroll"><table><thead><tr><th>Size</th><th class=num>MB</th><th class=num>A ms (run 1 / 2)</th><th class=num>B ms</th><th class=num>C ms</th><th class=num>D (shipped) ms</th></tr></thead><tbody><tr><td>1008×756</td><td class=num>2.2</td><td class=num>1.73 / 1.72</td><td class=num>1.55 / 1.55</td><td class=num>1.65 / 1.64</td><td class=num>1.45 / 1.45</td></tr><tr><td>2016×1512</td><td class=num>8.7</td><td class=num>6.52 / 6.62</td><td class=num>6.09 / 6.31</td><td class=num>5.72 / 5.75</td><td class=num>5.12 / 5.16</td></tr><tr><td>2880×2160</td><td class=num>17.8</td><td class=num>12.96 / 13.12</td><td class=num>12.16 / 12.23</td><td class=num>11.55 / 11.53</td><td class=num>10.48 / 10.50</td></tr><tr><td>4032×3024</td><td class=num>34.9</td><td class=num>24.95 / 24.98</td><td class=num>23.31 / 23.27</td><td class=num>21.40 / 21.40</td><td class=num>19.40 / 19.43</td></tr><tr><td>6048×4536</td><td class=num>78.5</td><td class=num>58.04 / 57.16</td><td class=num>55.58 / 53.89</td><td class=num>47.92 / 47.85</td><td class=num>43.12 / 43.02</td></tr></tbody></table></div></details></figure>
+<p>On one core, the original is 1.2–1.35× slower than the fix. The loop-order penalty does grow with image size, from about 1.07× at 2 MB to 1.29× at 78 MB, but gradually: there's no jump at the 16 MB L2 boundary. A column sweep is a perfectly regular stride, and the M4's prefetcher hides most of it. The counters point the same way: the shipped loop retires about 7.2 instructions per cycle, and the column-first versions drop only to about 6. A single core is mostly limited by arithmetic, with memory stalls costing something but not much.</p>
+
+<h2>Several at once: loop order dominates</h2>
+<figure class="viz"><ul class="legend"><li><span class="sw line" style="--c:var(--s1)"></span>original: columns-first + Int64</li><li><span class="sw line" style="--c:var(--s2)"></span>loop order only (columns-first)</li><li><span class="sw line" style="--c:var(--s3)"></span>arithmetic only (Int64)</li></ul><div class="scroll"><svg class="chart" viewBox="0 0 720 360" role="img" aria-label="Slowdown versus the shipped version by number of concurrent workers"><title>Slowdown versus the shipped version by number of concurrent workers</title><line class="grid" x1="64" x2="510" y1="308.0" y2="308.0"/>
+<text class="tick" x="56" y="312.0" text-anchor="end">1.0×</text>
+<line class="grid" x1="64" x2="510" y1="237.0" y2="237.0"/>
+<text class="tick" x="56" y="241.0" text-anchor="end">1.2×</text>
+<line class="grid" x1="64" x2="510" y1="166.0" y2="166.0"/>
+<text class="tick" x="56" y="170.0" text-anchor="end">1.4×</text>
+<line class="grid" x1="64" x2="510" y1="95.0" y2="95.0"/>
+<text class="tick" x="56" y="99.0" text-anchor="end">1.6×</text>
+<line class="grid" x1="64" x2="510" y1="24.0" y2="24.0"/>
+<text class="tick" x="56" y="28.0" text-anchor="end">1.8×</text>
+<line class="axis" x1="64" x2="510" y1="308" y2="308"/>
+<text class="tick" x="113.6" y="326" text-anchor="middle">1</text>
+<text class="tick" x="262.2" y="326" text-anchor="middle">4</text>
+<text class="tick" x="460.4" y="326" text-anchor="middle">8</text>
+<text class="label" x="287.0" y="350" text-anchor="middle">Resizes running at once (each on its own 4032×3024 image)</text>
+<text class="label" x="64" y="14" text-anchor="start">Time relative to the shipped version (1× = shipped)</text><path class="series" d="M113.6,220.8 L262.2,66.6 L460.4,144.2" style="--c:var(--s1)"/>
+<g class="pt" style="--c:var(--s1)"><circle class="hit" cx="113.6" cy="220.8" r="12"/><circle class="mark" cx="113.6" cy="220.8" r="4"/><title>A: 1.25× the shipped time with 1 workers</title></g>
+<g class="pt" style="--c:var(--s1)"><circle class="hit" cx="262.2" cy="66.6" r="12"/><circle class="mark" cx="262.2" cy="66.6" r="4"/><title>A: 1.68× the shipped time with 4 workers</title></g>
+<g class="pt" style="--c:var(--s1)"><circle class="hit" cx="460.4" cy="144.2" r="12"/><circle class="mark" cx="460.4" cy="144.2" r="4"/><title>A: 1.46× the shipped time with 8 workers</title></g>
+<text class="direct" x="470.4" y="148.2">original: columns-first + Int64</text>
+<path class="series" d="M113.6,245.5 L262.2,83.0 L460.4,171.9" style="--c:var(--s2)"/>
+<g class="pt" style="--c:var(--s2)"><circle class="hit" cx="113.6" cy="245.5" r="12"/><circle class="mark" cx="113.6" cy="245.5" r="4"/><title>B: 1.18× the shipped time with 1 workers</title></g>
+<g class="pt" style="--c:var(--s2)"><circle class="hit" cx="262.2" cy="83.0" r="12"/><circle class="mark" cx="262.2" cy="83.0" r="4"/><title>B: 1.63× the shipped time with 4 workers</title></g>
+<g class="pt" style="--c:var(--s2)"><circle class="hit" cx="460.4" cy="171.9" r="12"/><circle class="mark" cx="460.4" cy="171.9" r="4"/><title>B: 1.38× the shipped time with 8 workers</title></g>
+<text class="direct" x="470.4" y="175.9">loop order only (columns-first)</text>
+<path class="series" d="M113.6,272.4 L262.2,263.8 L460.4,262.4" style="--c:var(--s3)"/>
+<g class="pt" style="--c:var(--s3)"><circle class="hit" cx="113.6" cy="272.4" r="12"/><circle class="mark" cx="113.6" cy="272.4" r="4"/><title>C: 1.10× the shipped time with 1 workers</title></g>
+<g class="pt" style="--c:var(--s3)"><circle class="hit" cx="262.2" cy="263.8" r="12"/><circle class="mark" cx="262.2" cy="263.8" r="4"/><title>C: 1.12× the shipped time with 4 workers</title></g>
+<g class="pt" style="--c:var(--s3)"><circle class="hit" cx="460.4" cy="262.4" r="12"/><circle class="mark" cx="460.4" cy="262.4" r="4"/><title>C: 1.13× the shipped time with 8 workers</title></g>
+<text class="direct" x="470.4" y="266.4">arithmetic only (Int64)</text></svg></div><figcaption>Wall time for all workers divided by the number of images, median of 15 interleaved rounds (run 1). The table shows both runs.</figcaption><details><summary>Show the numbers</summary><div class="scroll"><table><thead><tr><th>Workers</th><th class=num>A ms/image (run 1 / 2)</th><th class=num>B</th><th class=num>C</th><th class=num>D (shipped)</th></tr></thead><tbody><tr><td>1</td><td class=num>32.73 / 32.61</td><td class=num>30.90 / 30.84</td><td class=num>28.91 / 28.78</td><td class=num>26.28 / 26.03</td></tr><tr><td>4</td><td class=num>10.54 / 10.87</td><td class=num>10.25 / 10.37</td><td class=num>7.05 / 7.01</td><td class=num>6.27 / 6.43</td></tr><tr><td>8</td><td class=num>6.34 / 6.73</td><td class=num>6.00 / 6.26</td><td class=num>4.89 / 4.72</td><td class=num>4.34 / 4.38</td></tr></tbody></table></div></details></figure>
+<div class="stats"><div class="stat"><span class="k">4 workers, ms per image</span><span class="v">10.5 → 6.3</span><span class="n">original → shipped</span></div><div class="stat"><span class="k">Loop order alone, 4 workers</span><span class="v">1.63×</span><span class="n">vs 1.20× on one thread</span></div><div class="stat"><span class="k">Int64 → Int32 alone</span><span class="v">1.12×</span><span class="n">about the same at every width</span></div></div>
+<p>The app didn't resize one image at a time. Its pipeline kept four images in flight, so the resizes shared the L2 and memory bandwidth. Under that load, the column sweep's extra traffic becomes the bottleneck: loop order alone costs about 1.6× with four workers, in line with the 1.55× whole-pipeline gain recorded in October. The <code>Int32</code> arithmetic stays worth about 10% at every width.</p>
+
+<h2>Caveats</h2>
+<ul>
+<li>With 8 workers the gap narrows to about 1.4–1.5×. The M4 has 4 performance cores, so half of the workers run on slower efficiency cores, which probably eases the pressure on memory bandwidth. That explanation is a guess; I didn't measure per-core residency in the concurrent runs.</li>
+<li>This times only the horizontal pass, the part that changed. The vertical pass works on a small intermediate image and is the same in all four versions.</li>
+<li>Both runs were on battery power. One machine and synthetic images; real photos decode differently, but the resize only sees pixels.</li>
+</ul>
+
+<h2>What I'd take from it</h2>
+<ul>
+<li><strong>Benchmark under the real load.</strong> A single-thread microbenchmark would have called this a 1.25× fix and credited half of it to arithmetic. The concurrent run is what explains the pipeline result.</li>
+<li><strong>The cost was memory bandwidth, not memory footprint.</strong> All four versions allocate the same buffers.</li>
+<li><strong>Test predictions, don't just repeat them.</strong> The analysis got the direction right but the mechanism partly wrong. Measuring the two changes separately is what shows which one mattered.</li>
+</ul>
+
+<h2>Reproduce</h2>
+<pre><code>git clone https://github.com/mlow-io/case-studies
+cd case-studies/bench/resize-loop-order
+swift run -c release resize-bench --reps 15 --out results.json   # about 2 minutes on an M4
+</code></pre>
+<p>Raw results for both runs are in <a href="https://github.com/mlow-io/case-studies/tree/main/data/resize-loop-order"><code>data/resize-loop-order/</code></a>.</p>
+</article>
+
+</main>
+<footer class="site">
+  <p>Every chart is generated from the raw results committed in <code>data/</code> by <code>build.py</code>.</p>
+</footer>
+</body>
+</html>

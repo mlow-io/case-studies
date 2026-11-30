@@ -339,9 +339,90 @@ def study_priority() -> dict[str, str]:
 
 # ---------------------------------------------------------------- page assembly
 
+# ---------------------------------------------------------------- study 3: resize loop order
+
+VARIANTS = [("A", "original: columns-first + Int64", "--s1"),
+            ("B", "loop order only (columns-first)", "--s2"),
+            ("C", "arithmetic only (Int64)", "--s3")]
+
+
+def study_resize() -> dict[str, str]:
+    runs = [json.loads((DATA / "resize-loop-order" / f"run{i}.json").read_text()) for i in (1, 2)]
+    out = {}
+
+    def rel(run, size_i, v):
+        s = run["sizes"][size_i]["variants"]
+        return s[v]["ms_median"] / s["D"]["ms_median"]
+
+    # Chart 1: slowdown vs the shipped version, by source image size (single thread).
+    sizes = runs[0]["sizes"]
+    mbs = [s["source_mb"] for s in sizes]
+    f = Frame((0, 85), (1.0, 1.4), xticks=[0, 20, 40, 60, 80], yticks=[1.0, 1.1, 1.2, 1.3, 1.4],
+              xlabel="Source image size (MB of RGB pixels)", ylabel="Time relative to the shipped version (1× = shipped)",
+              yfmt=lambda v: f"{v:.1f}×", pad=dict(r=210))
+    body = []
+    l2 = f.x(16)
+    body.append(f'<line class="ref" x1="{l2:.1f}" x2="{l2:.1f}" y1="{f.p["t"]}" y2="{f.h - f.p["b"]}"/>')
+    body.append(f'<text class="annot" x="{l2 + 6:.1f}" y="{f.p["t"] + 12}">16 MB L2</text>')
+    ends = {name: rel(runs[0], len(sizes) - 1, v) for v, name, _ in VARIANTS}
+    nudge = spread_labels(f, ends)
+    for v, name, c in VARIANTS:
+        pts = [(mb, rel(runs[0], i, v)) for i, mb in enumerate(mbs)]
+        body.append(line_series(f, name, c, pts, lambda x, y, v=v: f"{v}: {y:.2f}× the shipped time at {x:.1f} MB", label_dy=nudge[name]))
+    svg = f.svg("\n".join(body), "Slowdown versus the shipped version by image size, one thread")
+    rows = []
+    for i, s in enumerate(sizes):
+        d = [r["sizes"][i]["variants"] for r in runs]
+        rows.append([f'{s["width"]}×{s["height"]}', f'{s["source_mb"]:.1f}',
+                     *[f'{d[0][v]["ms_median"]:.2f} / {d[1][v]["ms_median"]:.2f}' for v in "ABCD"]])
+    tbl = table(["Size", "MB", "A ms (run 1 / 2)", "B ms", "C ms", "D (shipped) ms"], rows)
+    out["chart:sizes"] = figure(svg, "Horizontal resize pass to 224 px wide, one thread, median of 15 interleaved trials per cell (run 1). "
+                                     "All four versions produce byte-identical output at every size.", tbl,
+                                legend([(name, c, "line") for _, name, c in VARIANTS]))
+
+    # Chart 2: slowdown vs shipped, by number of concurrent workers.
+    conc = runs[0]["concurrency"]
+    ws = [c["workers"] for c in conc]
+
+    def relc(run, i, v):
+        s = run["concurrency"][i]["variants"]
+        return s[v]["wall_ms_median"] / s["D"]["wall_ms_median"]
+
+    f = Frame((0, 9), (1.0, 1.8), xticks=ws, yticks=[1.0, 1.2, 1.4, 1.6, 1.8],
+              xlabel="Resizes running at once (each on its own 4032×3024 image)",
+              ylabel="Time relative to the shipped version (1× = shipped)", yfmt=lambda v: f"{v:.1f}×", pad=dict(r=210))
+    body = []
+    ends = {name: relc(runs[0], len(conc) - 1, v) for v, name, _ in VARIANTS}
+    nudge = spread_labels(f, ends)
+    for v, name, c in VARIANTS:
+        pts = [(w, relc(runs[0], i, v)) for i, w in enumerate(ws)]
+        body.append(line_series(f, name, c, pts, lambda x, y, v=v: f"{v}: {y:.2f}× the shipped time with {x} workers", label_dy=nudge[name]))
+    svg = f.svg("\n".join(body), "Slowdown versus the shipped version by number of concurrent workers")
+    rows = []
+    for i, c in enumerate(conc):
+        d = [r["concurrency"][i]["variants"] for r in runs]
+        rows.append([str(c["workers"]), *[f'{d[0][v]["ms_per_image_median"]:.2f} / {d[1][v]["ms_per_image_median"]:.2f}' for v in "ABCD"]])
+    tbl = table(["Workers", "A ms/image (run 1 / 2)", "B", "C", "D (shipped)"], rows)
+    out["chart:concurrency"] = figure(svg, "Wall time for all workers divided by the number of images, median of 15 interleaved rounds (run 1). "
+                                           "The table shows both runs.", tbl,
+                                      legend([(name, c, "line") for _, name, c in VARIANTS]))
+
+    c4 = [r["concurrency"][1]["variants"] for r in runs]
+    out["stats:resize"] = (
+        '<div class="stats">'
+        f'<div class="stat"><span class="k">4 workers, ms per image</span><span class="v">{c4[0]["A"]["ms_per_image_median"]:.1f} → {c4[0]["D"]["ms_per_image_median"]:.1f}</span><span class="n">original → shipped</span></div>'
+        f'<div class="stat"><span class="k">Loop order alone, 4 workers</span><span class="v">{relc(runs[0], 1, "B"):.2f}×</span><span class="n">vs {rel(runs[0], 3, "B"):.2f}× on one thread</span></div>'
+        f'<div class="stat"><span class="k">Int64 → Int32 alone</span><span class="v">{relc(runs[0], 1, "C"):.2f}×</span><span class="n">about the same at every width</span></div>'
+        '</div>')
+    m = runs[0]
+    out["text:machine"] = esc(f'{m["cpu"]}, {m["os"].replace("Version", "macOS")}, on battery power, low-power mode off')
+    return out
+
+
 STUDIES = [
     ("sqlite-vector-split", study_sqlite),
     ("swift-taskpriority-energy", study_priority),
+    ("resize-loop-order", study_resize),
 ]
 
 
