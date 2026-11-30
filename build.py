@@ -354,10 +354,19 @@ def study_resize() -> dict[str, str]:
         s = run["sizes"][size_i]["variants"]
         return s[v]["ms_median"] / s["D"]["ms_median"]
 
+    # Refuse to plot single-thread cells that mostly ran off the performance cores:
+    # that would mix a core-type change into a loop-order comparison.
+    for ri, r in enumerate(runs, 1):
+        for s in r["sizes"]:
+            for v, d in s["variants"].items():
+                if d["p_time_share_median"] < 0.9:
+                    raise SystemExit(f"run{ri} {s['width']}x{s['height']} {v}: median P-core share "
+                                     f"{d['p_time_share_median']:.2f} < 0.90; rerun on a quiet machine")
+
     # Chart 1: slowdown vs the shipped version, by source image size (single thread).
     sizes = runs[0]["sizes"]
     mbs = [s["source_mb"] for s in sizes]
-    f = Frame((0, 85), (1.0, 1.4), xticks=[0, 20, 40, 60, 80], yticks=[1.0, 1.1, 1.2, 1.3, 1.4],
+    f = Frame((0, 85), (1.0, 1.5), xticks=[0, 20, 40, 60, 80], yticks=[1.0, 1.1, 1.2, 1.3, 1.4, 1.5],
               xlabel="Source image size (MB of RGB pixels)", ylabel="Time relative to the shipped version (1× = shipped)",
               yfmt=lambda v: f"{v:.1f}×", pad=dict(r=210))
     body = []

@@ -1,20 +1,20 @@
 <article>
 <h1>Columns first: a resize loop that only hurt under load</h1>
-<p class="dek">A byte-exact Swift port of Pillow's resize walked the image column by column. On one core that costs about 1.25×. With four resizes running at once, as in the real pipeline, it costs about 1.7×.</p>
+<p class="dek">A Swift port matched Pillow's resize byte for byte, but not Pillow's loops: it walked the image column by column. On one core that costs about 1.3×. With four resizes running at once, as in the real pipeline, it costs about 1.8×.</p>
 <p class="meta">Swift · Apple M4 · October 2026 fix, reproduced November 2026 · <a href="https://github.com/mlow-io/case-studies/tree/main/bench/resize-loop-order">benchmark source</a></p>
 
-<div class="tldr"><p><strong>Result:</strong> the fix bundled two changes, loop order and Int64 → Int32 arithmetic. A 2×2 benchmark separates them. Loop order is worth about 1.2× on one core but about 1.6× with four concurrent workers. The arithmetic change is about 1.1× either way. On one core the cost grows only gradually with image size, with no jump when the image outgrows the L2 cache, which is not what the original analysis predicted.</p></div>
+<div class="tldr"><p><strong>Result:</strong> the fix bundled two changes, loop order and Int64 → Int32 arithmetic. A 2×2 benchmark separates them. Loop order is worth about 1.2× on one core but about 1.6× with four concurrent workers. The arithmetic change is worth under 10% either way. On one core the cost grows only gradually with image size, with no jump when the image outgrows the L2 cache, which is not what the original analysis predicted.</p></div>
 
 <h2>Background</h2>
 <p>A photo organizer written in Python was ported to native Swift. Its perceptual hashes and image embeddings had to match the Python version exactly, so the port reimplemented Pillow's fixed-point resize (22-bit coefficients, integer accumulation, two passes that each round to <code>UInt8</code>) and checked it against Pillow's own output byte for byte.</p>
-<p>The first version computed the horizontal pass one output <em>column</em> at a time, over a source image stored row by row:</p>
+<p>Matching Pillow's bytes didn't mean copying Pillow's loops. Pillow's C resampler (<code>Resample.c</code>) loops over rows, then output columns, then taps, with 32-bit <code>int</code> accumulators and 4 bytes per pixel. The port reproduced the math but invented its own traversal, computing the horizontal pass one output <em>column</em> at a time over a source image stored row by row:</p>
 <pre><code>for x in 0..&lt;outWidth {          // one output column
     let c = plan[x]               // Coeffs { xmin, k: [Int64] }
     for y in 0..&lt;height {         // walk DOWN the image
         // ~36 taps from row y, then jump 12,096 bytes to row y+1
     }
 }</code></pre>
-<p>The fix swapped the loops so each source row is read once, left to right. It also flattened the coefficients into one <code>Int32</code> buffer read through unsafe pointers. After the fix, the whole scan pipeline went from 7.6 to 11.8 images per second on a 400-image HEIC set (recorded October 5, 2026, in the project's private benchmark notes).</p>
+<p>The fix swapped the loops so each source row is read once, left to right, which is the order Pillow already used. It also flattened the coefficients into one <code>Int32</code> buffer read through unsafe pointers, matching Pillow's 32-bit arithmetic. After the fix, the whole scan pipeline went from 7.6 to 11.8 images per second on a 400-image HEIC set (recorded October 5, 2026, in the project's private benchmark notes).</p>
 
 <h2>What the analysis predicted</h2>
 <p>The written analysis before the fix argued that the column sweep was a memory problem. Each step jumps a full source row (12 KB for a 4032-pixel-wide image), and a 36.6 MB image is bigger than the M4's 16 MB L2. So a cache line from row <em>y</em> would be evicted before the next column needed it. It estimated 2–4× more DRAM traffic than necessary. Two details were off: Apple Silicon uses 128-byte cache lines, not the 64 bytes the analysis assumed, and nothing in the analysis was measured.</p>
@@ -29,30 +29,31 @@
 </tbody></table></div>
 <ul>
 <li>Horizontal pass of Pillow's bilinear resize down to 224 px wide, the input size of the embedding model, on synthetic seeded RGB images from 1008×756 to 6048×4536.</li>
-<li>15 rounds per cell, with the four versions in a shuffled order each round. Each timed region repeats the pass until it covers at least about 40 ms of work.</li>
-<li>Every trial records its P-core share from the kernel's <code>RUSAGE_INFO_V6</code> counters. An early version of the benchmark slept between trials, and macOS moved the short bursts onto the efficiency cores. That mixed a core-type change into the smallest sizes, so the final harness keeps regions long and requests the user-interactive QoS class.</li>
+<li>15 rounds per cell, with the four versions in a shuffled order each round. Each timed region repeats the pass until it covers at least about 40 ms of work. In the concurrency experiment, every worker count and version pair is shuffled together each round, so heat building up over the run can't favor one configuration.</li>
+<li>Every trial records its P-core share and effective clock speed from the kernel's <code>RUSAGE_INFO_V6</code> counters, plus the macOS thermal state. An early version of the benchmark slept between trials, and macOS moved the short bursts onto the efficiency cores. That mixed a core-type change into the smallest sizes, so the final harness keeps regions long and requests the user-interactive QoS class.</li>
 <li>Two full runs on <!--text:machine-->.</li>
 </ul>
 
 <h2>One thread: no cache cliff</h2>
 <!--chart:sizes-->
-<p>On one core, the original is 1.2–1.35× slower than the fix. The loop-order penalty does grow with image size, from about 1.07× at 2 MB to 1.29× at 78 MB, but gradually: there's no jump at the 16 MB L2 boundary. A column sweep is a perfectly regular stride, and the M4's prefetcher hides most of it. The counters point the same way: the shipped loop retires about 7.2 instructions per cycle, and the column-first versions drop only to about 6. A single core is mostly limited by arithmetic, with memory stalls costing something but not much.</p>
+<p>On one core, the original is 1.2–1.4× slower than the fix. The loop-order penalty does grow with image size, from about 1.07× at 2 MB to 1.3× at 78 MB, but gradually: there's no jump at the 16 MB L2 boundary. A column sweep is a perfectly regular stride, and the M4's prefetcher hides most of it. The counters point the same way: the shipped loop retires about 7.2 instructions per cycle, and the column-first versions drop only to about 6. A single core is mostly limited by arithmetic, with memory stalls costing something but not much.</p>
 
 <h2>Several at once: loop order dominates</h2>
 <!--chart:concurrency-->
 <!--stats:resize-->
-<p>The app didn't resize one image at a time. Its pipeline kept four images in flight, so the resizes shared the L2 and memory bandwidth. Under that load, the column sweep's extra traffic becomes the bottleneck: loop order alone costs about 1.6× with four workers, in line with the 1.55× whole-pipeline gain recorded in October. The <code>Int32</code> arithmetic stays worth about 10% at every width.</p>
+<p>The app didn't resize one image at a time. Its pipeline kept four images in flight, so the resizes shared the L2 and memory bandwidth. Under that load, the column sweep's extra traffic becomes the bottleneck: loop order alone costs about 1.6× with four workers, in line with the 1.55× whole-pipeline gain recorded in October. The <code>Int32</code> arithmetic stays worth under 10% at every width.</p>
 
 <h2>Caveats</h2>
 <ul>
-<li>With 8 workers the gap narrows to about 1.4–1.5×. The M4 has 4 performance cores, so half of the workers run on slower efficiency cores, which probably eases the pressure on memory bandwidth. That explanation is a guess; I didn't measure per-core residency in the concurrent runs.</li>
+<li>With 8 workers the gap narrows to about 1.5×. The M4 has 4 performance cores, and the counters show only 51–53% of CPU time on them at 8 workers, so half the work runs on slower efficiency cores. That the slower cores ease the pressure on memory bandwidth is my reading, not something measured directly.</li>
+<li>This was a fanless MacBook Air. The macOS thermal state stayed nominal in every trial, but that signal is coarse. Clock speed fell from about 3.6–3.7 GHz with one worker to about 3.25 GHz with eight, which fits normal frequency scaling as more cores are active.</li>
 <li>This times only the horizontal pass, the part that changed. The vertical pass works on a small intermediate image and is the same in all four versions.</li>
 <li>Both runs were on battery power. One machine and synthetic images; real photos decode differently, but the resize only sees pixels.</li>
 </ul>
 
 <h2>What I'd take from it</h2>
 <ul>
-<li><strong>Benchmark under the real load.</strong> A single-thread microbenchmark would have called this a 1.25× fix and credited half of it to arithmetic. The concurrent run is what explains the pipeline result.</li>
+<li><strong>Benchmark under the real load.</strong> A single-thread microbenchmark would have called this a 1.3× fix and credited a third of it to arithmetic. The concurrent run is what explains the pipeline result.</li>
 <li><strong>The cost was memory bandwidth, not memory footprint.</strong> All four versions allocate the same buffers.</li>
 <li><strong>Test predictions, don't just repeat them.</strong> The analysis got the direction right but the mechanism partly wrong. Measuring the two changes separately is what shows which one mattered.</li>
 </ul>

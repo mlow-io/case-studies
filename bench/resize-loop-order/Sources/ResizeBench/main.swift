@@ -205,6 +205,7 @@ while let a = args.next() {
 // highest QoS (inherited by the concurrent workers) and record the P-core
 // share of every timed region so any E-core trial is visible in the data.
 pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0)
+let thermalAtStart = ProcessInfo.processInfo.thermalState.rawValue
 
 let sizes: [(Int, Int)] = [(1008, 756), (2016, 1512), (2880, 2160), (4032, 3024), (6048, 4536)]
 let outW = 224
@@ -277,40 +278,64 @@ for (w, h) in sizes {
 // MARK: - Experiment 2: concurrent workers share L2 and memory bandwidth.
 // The app ran a 4-wide pipeline, so several resizes competed for the same
 // cache and DRAM. Each worker gets its own 4032x3024 image and output buffer.
+// Every (worker count, variant) pair is interleaved in a fresh shuffled order
+// each round, so heat building up over the run can't line up with one
+// configuration. Each trial logs the thermal state, the effective clock speed
+// (process cycles / process CPU time) and the P-core share of CPU time.
 
 let (cw, ch) = (4032, 3024)
 let cCoeffs = precomputeCoeffs(inSize: cw, outSize: outW)
 let cFlat = FlatCoeffs(cCoeffs)
-var concurrency: [[String: Any]] = []
-for workers in [1, 4, 8] {
-    let imgs = (0..<workers).map { makeImage(cw, ch, seed: 99 &+ UInt64($0)) }
-    var walls = [[Double]](repeating: [], count: 4)
-    for round in 0..<(reps + 1) {
-        for v in (0..<4).shuffled(using: &rng) {
-            usleep(50_000)
-            let t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
-            DispatchQueue.concurrentPerform(iterations: workers) { i in
-                var tmp = [UInt8](repeating: 0, count: ch * outW * 3)
-                switch v {
-                case 0: passA(imgs[i], cw, ch, outW, cCoeffs, &tmp)
-                case 1: passB(imgs[i], cw, ch, outW, cFlat, &tmp)
-                case 2: passC(imgs[i], cw, ch, outW, cCoeffs, &tmp)
-                default: passD(imgs[i], cw, ch, outW, cFlat, &tmp)
-                }
+let workerCounts = [1, 4, 8]
+let imgs = (0..<workerCounts.max()!).map { makeImage(cw, ch, seed: 99 &+ UInt64($0)) }
+let ticksToNs = Double(timebase.numer) / Double(timebase.denom)
+
+struct Trial { var wallMs: Double; var ghz: Double; var pShare: Double; var thermal: Int }
+var trials = [String: [Trial]]()
+let combos = workerCounts.flatMap { w in (0..<4).map { (w, $0) } }
+for round in 0..<(reps + 1) {
+    for (workers, v) in combos.shuffled(using: &rng) {
+        usleep(50_000)
+        let a = snapshot()
+        DispatchQueue.concurrentPerform(iterations: workers) { i in
+            var tmp = [UInt8](repeating: 0, count: ch * outW * 3)
+            switch v {
+            case 0: passA(imgs[i], cw, ch, outW, cCoeffs, &tmp)
+            case 1: passB(imgs[i], cw, ch, outW, cFlat, &tmp)
+            case 2: passC(imgs[i], cw, ch, outW, cCoeffs, &tmp)
+            default: passD(imgs[i], cw, ch, outW, cFlat, &tmp)
             }
-            let dt = Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1e6
-            if round > 0 { walls[v].append(dt) }              // round 0 is warm-up
         }
+        let b = snapshot()
+        guard round > 0 else { continue }                     // round 0 is warm-up
+        let cpuNs = Double(b.time - a.time) * ticksToNs
+        trials["\(workers)-\(v)", default: []].append(Trial(
+            wallMs: Double(b.ns - a.ns) / 1e6,
+            ghz: cpuNs > 0 ? Double(b.cycles - a.cycles) / cpuNs : 0,
+            pShare: b.time > a.time ? Double(b.pTime - a.pTime) / Double(b.time - a.time) : 0,
+            thermal: ProcessInfo.processInfo.thermalState.rawValue))
     }
+}
+
+var concurrency: [[String: Any]] = []
+for workers in workerCounts {
     var vs: [String: Any] = [:]
+    var m = [Double]()
     for v in 0..<4 {
-        vs[names[v]] = ["wall_ms_median": median(walls[v]), "wall_ms_mad": mad(walls[v]),
-                        "ms_per_image_median": median(walls[v]) / Double(workers), "wall_ms_samples": walls[v]]
+        let t = trials["\(workers)-\(v)"]!
+        let walls = t.map(\.wallMs)
+        m.append(median(walls) / Double(workers))
+        vs[names[v]] = ["wall_ms_median": median(walls), "wall_ms_mad": mad(walls),
+                        "ms_per_image_median": median(walls) / Double(workers), "wall_ms_samples": walls,
+                        "effective_ghz_median": median(t.map(\.ghz)), "p_time_share_median": median(t.map(\.pShare)),
+                        "thermal_states": t.map(\.thermal)]
     }
     concurrency.append(["workers": workers, "width": cw, "height": ch, "variants": vs])
-    let m = (0..<4).map { median(walls[$0]) / Double(workers) }
-    print(String(format: "%d workers  ms/image   A %7.2f   B %7.2f   C %7.2f   D %7.2f   A/D %4.2fx  B/D %4.2fx",
-                 workers, m[0], m[1], m[2], m[3], m[0] / m[3], m[1] / m[3]))
+    let g = (0..<4).map { median(trials["\(workers)-\($0)"]!.map(\.ghz)) }
+    let ps = median(trials["\(workers)-3"]!.map(\.pShare))
+    let worst = trials.filter { $0.key.hasPrefix("\(workers)-") }.flatMap { $0.value.map(\.thermal) }.max() ?? 0
+    print(String(format: "%d workers  ms/image   A %7.2f   B %7.2f   C %7.2f   D %7.2f   A/D %4.2fx  B/D %4.2fx   GHz A %.2f D %.2f   D P-share %.2f   max thermal %d",
+                 workers, m[0], m[1], m[2], m[3], m[0] / m[3], m[1] / m[3], g[0], g[3], ps, worst))
 }
 
 var host = utsname(); uname(&host)
@@ -320,7 +345,8 @@ let meta: [String: Any] = [
     "run_at": ISO8601DateFormatter().string(from: Date()),
     "cpu": String(cString: brand),
     "os": ProcessInfo.processInfo.operatingSystemVersionString,
-    "thermal_state": ProcessInfo.processInfo.thermalState.rawValue,
+    "thermal_state_at_start": thermalAtStart,
+    "thermal_state_at_end": ProcessInfo.processInfo.thermalState.rawValue,
     "low_power_mode": ProcessInfo.processInfo.isLowPowerModeEnabled,
     "reps": reps, "filter": "bilinear (Pillow fixed point, 22-bit)", "pass": "horizontal",
     "variants": ["A": "columns-first, Int64 array-of-arrays, checked", "B": "columns-first, Int32 flat, pointers",
