@@ -8,6 +8,7 @@ Engineering case studies from my own projects: what changed, what it cost, and h
 |---|---|---|
 | [Moving embeddings out of the hot table](https://mlow-io.github.io/case-studies/studies/sqlite-vector-split.html) | Python, SQLite | 4× fewer pages, 2–3× faster metadata scans, about 10% slower vector loads, bigger file |
 | [Fastest isn't cheapest: Swift TaskPriority on Apple Silicon](https://mlow-io.github.io/case-studies/studies/swift-taskpriority-energy.html) | Swift 6, kernel energy accounting | The fastest configuration uses 2.8× more energy per job; only `.background` leaves the P-cores |
+| [Columns first: a resize loop that only hurt under load](https://mlow-io.github.io/case-studies/studies/resize-loop-order.html) | Swift, cache behavior, CPU counters | Column-first loop added 1.3× on one core and 1.8× with 4 workers; arithmetic was under 10% |
 
 ## How it's built
 
